@@ -9,7 +9,7 @@ import pytest
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import expected_prompt, load_runtime, make_session, meta, transcript
 from freehand import session
-from freehand.runtime import providers
+from freehand.runtime import calltrace, providers
 
 
 def anthropic_session(tmp_path, url, monkeypatch, **cfg):
@@ -57,6 +57,26 @@ def test_anthropic_loop_sends_the_documented_request_and_keeps_thinking_verbatim
     assert m["input_tokens"] == 2 * 1000 and m["cached_tokens"] == 2 * 850 and m["cache_write_tokens"] == 2 * 50
     expected = 2 * (100 * 4 + 850 * 0.20 + 50 * 5 + 40 * 20) / 1e6
     assert m["cost_usd"] == pytest.approx(expected, rel=1e-6)
+
+
+def test_anthropic_cache_ttl_is_sent_at_every_breakpoint_and_priced(tmp_path, monkeypatch):
+    srv = FakeAnthropic([[tool_use("bash", 1, command="echo hi")], [text("printed hi")]])
+    try:
+        h = anthropic_session(tmp_path, srv.url, monkeypatch, cache_ttl="1h")
+        assert load_runtime(h).Agent(h).run() == 0
+    finally:
+        srv.close()
+    control = {"type": "ephemeral", "ttl": "1h"}
+    assert srv.requests[0]["cache_control"] == control
+    second = srv.requests[1]
+    assert second["cache_control"] == control
+    assert second["messages"][0]["content"][-1]["cache_control"] == control
+
+    trace = calltrace.Reader(calltrace.trace_dir(h))
+    assert trace.check(2)
+    assert trace.body(2)["messages"][0]["content"][-1]["cache_control"] == control
+    expected = 2 * (100 * 4 + 850 * 0.20 + 50 * 8 + 40 * 20) / 1e6
+    assert meta(h)["cost_usd"] == pytest.approx(expected, rel=1e-6)
 
 
 @pytest.mark.parametrize("message", [

@@ -50,6 +50,13 @@ COPILOT = "copilot"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
+def _anthropic_cache_control(ttl: str | None) -> dict[str, str]:
+    control = {"type": "ephemeral"}
+    if ttl:
+        control["ttl"] = ttl
+    return control
+
+
 class StreamFailure(Exception):
     """The stream reported a failure (`response.failed` or an `error` event) after the HTTP 200."""
 
@@ -1416,7 +1423,7 @@ class Anthropic:
             for i, m in enumerate(messages)]
         params: dict[str, Any] = {
             "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": agent.prompt, "messages": messages,
-            "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
+            "tools": self.tools(agent.tools), "cache_control": _anthropic_cache_control(cfg.get("cache_ttl")),
         }
         effort = str(cfg.get("reasoning_effort") or "medium")
         if not old and effort in ("none", "off"):    # Claude has no "none" effort: thinking is turned off instead
@@ -1444,8 +1451,10 @@ class Anthropic:
                                   timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google")
         params = self.params(agent)
         points = self.cache_points(agent.request_ends, params["messages"])
-        agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
-        wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
+        control = params["cache_control"]
+        # the SDK's own serialization may differ from json.dumps(params)
+        agent.sending(params, "messages", points, control)
+        wire = ({**params, "messages": mark_cache_points(params["messages"], points, control)} if points else params)
         try:
             with _SocketTracker(agent) as tracker:
                 _hook_httpx_sockets(client, tracker)
